@@ -320,7 +320,7 @@ async function renderDashboardBody(adminPath: string, resultBanner: string): Pro
   // for 3 months and cancelled last week, for instance).
   const partnerConfigured = isPartnerApiConfigured();
   const transactions = partnerConfigured ? await getAppTransactions() : [];
-  const totalPayments = transactions.length;
+  const totalPayments = transactions.filter((t) => t.kind === "sale").length;
 
   const rows = shops
     .map(
@@ -434,6 +434,12 @@ function money(amount: number, currency: string): string {
 // sticker price), not net.
 const NAYAN_SHARE_PCT = 0.15;
 
+// Shopify sends refunds as negative AppSubscriptionSales with no billing
+// interval — label them so a minus sign doesn't look like a bug.
+function grossRefundLabel(gross: number): string {
+  return gross < 0 ? `<span style="color:#B91C1C;">Refund</span>` : "—";
+}
+
 function monthLabel(month: string): string {
   const [y, m] = month.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
@@ -446,7 +452,8 @@ async function renderRevenueBody(adminPath: string, selectedMonth: string | null
 
   const transactions = await getAppTransactions();
   const months = groupByMonth(transactions);
-  const totalCount = transactions.length;
+  const totalCount = transactions.filter((t) => t.kind === "sale").length;
+  const totalAdjustments = transactions.filter((t) => t.kind === "adjustment").reduce((s, t) => s + t.grossAmount, 0);
   const totalGross = transactions.reduce((s, t) => s + t.grossAmount, 0);
   const totalNet = transactions.reduce((s, t) => s + t.netAmount, 0);
   const currency = transactions[0]?.currency ?? "USD";
@@ -460,6 +467,7 @@ async function renderRevenueBody(adminPath: string, selectedMonth: string | null
       (m) => `<tr>
       <td><a class="link" href="${esc(adminPath)}/revenue?month=${esc(m.month)}">${esc(monthLabel(m.month))}</a></td>
       <td>${m.count}</td>
+      <td>${m.adjustments ? money(m.adjustments, m.currency) : `<span style="color:#aaa;">—</span>`}</td>
       <td>${money(m.gross, m.currency)}</td>
       <td>${money(m.net, m.currency)}</td>
       <td>${money(m.gross * NAYAN_SHARE_PCT, m.currency)}</td>
@@ -477,9 +485,9 @@ async function renderRevenueBody(adminPath: string, selectedMonth: string | null
     .map(
       (t) => `<tr>
       <td style="white-space:nowrap; color:#7B7367; font-size:12px;">${formatDateTime(t.createdAt)}</td>
-      <td>${t.shopName ? esc(t.shopName) : `<span style="color:#aaa;">—</span>`}</td>
-      <td><a class="link" href="https://${esc(t.shopDomain ?? "")}/admin" target="_blank" rel="noreferrer">${esc(t.shopDomain ?? "—")}</a></td>
-      <td>${t.billingInterval === "ANNUAL" ? "Yearly" : t.billingInterval === "EVERY_30_DAYS" ? "Monthly" : "—"}</td>
+      <td>${t.shopName ? esc(t.shopName) : t.kind === "adjustment" ? "Shopify adjustment" : `<span style="color:#aaa;">—</span>`}</td>
+      <td>${t.shopDomain ? `<a class="link" href="https://${esc(t.shopDomain)}/admin" target="_blank" rel="noreferrer">${esc(t.shopDomain)}</a>` : `<span style="color:#aaa;">—</span>`}</td>
+      <td>${t.kind === "adjustment" ? `Adjustment${t.category ? ` <span style="color:#7B7367; font-size:11px;">(${esc(t.category.toLowerCase().replace(/_/g, " "))})</span>` : ""}` : t.billingInterval === "ANNUAL" ? "Yearly" : t.billingInterval === "EVERY_30_DAYS" ? "Monthly" : grossRefundLabel(t.grossAmount)}</td>
       <td>${money(t.grossAmount, t.currency)}</td>
       <td>${money(t.netAmount, t.currency)}</td>
       <td>${money(t.grossAmount * NAYAN_SHARE_PCT, t.currency)}</td>
@@ -491,8 +499,8 @@ async function renderRevenueBody(adminPath: string, selectedMonth: string | null
     <div class="stats-row" style="grid-template-columns: repeat(4, 1fr);">
       <div class="stat-card"><div class="stat-label">Total Payments (all-time)</div><div class="stat-value" style="color:#0E7490;">${totalCount}</div></div>
       <div class="stat-card"><div class="stat-label">Gross Revenue (all-time)</div><div class="stat-value text" style="color:#15803D;">${money(totalGross, currency)}</div></div>
-      <div class="stat-card"><div class="stat-label">Net Revenue (all-time)</div><div class="stat-value text" style="color:#15803D;">${money(totalNet, currency)}</div><div class="stat-hint">after Shopify's fee</div></div>
-      <div class="stat-card"><div class="stat-label">Nayan's Share (15%, all-time)</div><div class="stat-value text" style="color:#7C3AED;">${money(totalGross * NAYAN_SHARE_PCT, currency)}</div><div class="stat-hint">15% of gross revenue</div></div>
+      <div class="stat-card"><div class="stat-label">Net Revenue (all-time)</div><div class="stat-value text" style="color:#15803D;">${money(totalNet, currency)}</div><div class="stat-hint">after Shopify's fee${totalAdjustments ? ` · incl. ${money(totalAdjustments, currency)} adjustments` : ""}</div></div>
+      <div class="stat-card"><div class="stat-label">Nayan's Share (15%, all-time)</div><div class="stat-value text" style="color:#7C3AED;">${money(totalGross * NAYAN_SHARE_PCT, currency)}</div><div class="stat-hint">15% of gross revenue, incl. adjustments</div></div>
     </div>
 
     <div class="card">
@@ -508,7 +516,7 @@ async function renderRevenueBody(adminPath: string, selectedMonth: string | null
         ? `<div class="empty">No payments recorded yet.</div>`
         : `<div style="overflow-x:auto;">
         <table>
-          <thead><tr><th>Month</th><th>Payments</th><th>Gross</th><th>Net</th><th>Nayan's Share (15%)</th></tr></thead>
+          <thead><tr><th>Month</th><th>Payments</th><th>Adjustments</th><th>Gross</th><th>Net</th><th>Nayan's Share (15%)</th></tr></thead>
           <tbody>${monthRows}</tbody>
         </table>
       </div>`}
@@ -516,7 +524,7 @@ async function renderRevenueBody(adminPath: string, selectedMonth: string | null
 
     ${selectedMonth ? `
     <div class="card">
-      <div class="card-header"><span class="card-title">${esc(monthLabel(selectedMonth))} — ${detail.length} payment(s)</span></div>
+      <div class="card-header"><span class="card-title">${esc(monthLabel(selectedMonth))} — ${detail.filter((t) => t.kind === "sale").length} payment(s)${detail.some((t) => t.kind === "adjustment") ? ` + ${detail.filter((t) => t.kind === "adjustment").length} adjustment(s)` : ""}</span></div>
       <div style="overflow-x:auto;">
         <table>
           <thead><tr><th>Date</th><th>Store</th><th>Shop Domain</th><th>Billing</th><th>Gross</th><th>Net</th><th>Nayan's Share (15%)</th></tr></thead>

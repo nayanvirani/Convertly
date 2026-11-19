@@ -11,6 +11,15 @@
 
 export type AppTransaction = {
   id: string;
+  // "sale" = a merchant's subscription charge (or Shopify-issued refund of
+  // one — those come through as negative sales). "adjustment" = a
+  // correction Shopify paid out separately, e.g. ReferralAdjustment
+  // 846241818 (+$819.67, 12 Nov 2026) which reimbursed exactly the net
+  // loss from joycetest20's refunds. Adjustments count toward gross/net
+  // and Nayan's share — otherwise a refund lowers the share but the
+  // reimbursement never raises it back — but not toward payment counts.
+  kind: "sale" | "adjustment";
+  category: string | null; // adjustments only, e.g. "TRANSFERRED_STORES"
   createdAt: string; // ISO
   grossAmount: number;
   netAmount: number;
@@ -44,10 +53,11 @@ async function fetchAllTransactions(): Promise<AppTransaction[]> {
   for (;;) {
     const query = `
       query($after: String) {
-        transactions(first: 100, after: $after, types: [APP_SUBSCRIPTION_SALE]) {
+        transactions(first: 100, after: $after, types: [APP_SUBSCRIPTION_SALE, REFERRAL_ADJUSTMENT]) {
           edges {
             cursor
             node {
+              __typename
               id
               createdAt
               ... on AppSubscriptionSale {
@@ -55,6 +65,11 @@ async function fetchAllTransactions(): Promise<AppTransaction[]> {
                 netAmount { amount currencyCode }
                 shopifyFee { amount currencyCode }
                 billingInterval
+                shop { name myshopifyDomain }
+              }
+              ... on ReferralAdjustment {
+                amount { amount currencyCode }
+                category
                 shop { name myshopifyDomain }
               }
             }
@@ -79,8 +94,27 @@ async function fetchAllTransactions(): Promise<AppTransaction[]> {
     const edges: any[] = data?.data?.transactions?.edges ?? [];
     for (const e of edges) {
       const n = e.node;
+      if (n.__typename === "ReferralAdjustment" || (n.amount && !n.grossAmount)) {
+        const amt = Number(n.amount?.amount ?? 0);
+        all.push({
+          id: n.id,
+          kind: "adjustment",
+          category: n.category ?? null,
+          createdAt: n.createdAt,
+          grossAmount: amt,
+          netAmount: amt, // Shopify takes no fee on an adjustment
+          shopifyFee: 0,
+          currency: n.amount?.currencyCode ?? "USD",
+          billingInterval: null,
+          shopName: n.shop?.name ?? null,
+          shopDomain: n.shop?.myshopifyDomain ?? null,
+        });
+        continue;
+      }
       all.push({
         id: n.id,
+        kind: "sale",
+        category: null,
         createdAt: n.createdAt,
         grossAmount: Number(n.grossAmount?.amount ?? 0),
         netAmount: Number(n.netAmount?.amount ?? 0),
@@ -123,7 +157,8 @@ export function isPartnerApiConfigured(): boolean {
 
 export type MonthlyRevenue = {
   month: string; // "2026-09"
-  count: number;
+  count: number; // sales only — adjustments aren't payments
+  adjustments: number; // sum of adjustment amounts, already included in gross/net
   gross: number;
   net: number;
   currency: string;
@@ -133,8 +168,9 @@ export function groupByMonth(txs: AppTransaction[]): MonthlyRevenue[] {
   const map = new Map<string, MonthlyRevenue>();
   for (const t of txs) {
     const month = t.createdAt.slice(0, 7); // YYYY-MM, ISO dates sort as strings
-    const existing = map.get(month) ?? { month, count: 0, gross: 0, net: 0, currency: t.currency };
-    existing.count += 1;
+    const existing = map.get(month) ?? { month, count: 0, adjustments: 0, gross: 0, net: 0, currency: t.currency };
+    if (t.kind === "sale") existing.count += 1;
+    else existing.adjustments += t.grossAmount;
     existing.gross += t.grossAmount;
     existing.net += t.netAmount;
     map.set(month, existing);
