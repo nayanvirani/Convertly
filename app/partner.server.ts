@@ -36,6 +36,21 @@ export type AppTransaction = {
 // here when it next expires.
 const PARTNER_API_VERSION = "2026-07";
 
+// Shopify reports an adjustment as one NET figure. Where it reimburses a
+// known loss, record the matching GROSS here; otherwise gross (and the 15%
+// share) is overstated by the Shopify fee on the original charge.
+// 846241818: joycetest20, 243.02 - 530.00 - 525.64 = -812.62 gross
+// (-819.67 net; the 7.05 difference is the fee on the 243.02 charge).
+// Matched by amount — Shopify left the record's shop blank.
+const ADJUSTMENT_GROSS: Record<string, number> = {
+  "gid://partners/ReferralAdjustment/846241818": 812.62,
+};
+
+// A payment is a positive sale: not a refund, not an adjustment.
+export function isPayment(t: AppTransaction): boolean {
+  return t.kind === "sale" && t.grossAmount > 0;
+}
+
 async function fetchAllTransactions(): Promise<AppTransaction[]> {
   const token = process.env.PARTNER_API_TOKEN;
   const orgId = process.env.PARTNER_ORG_ID;
@@ -101,7 +116,7 @@ async function fetchAllTransactions(): Promise<AppTransaction[]> {
           kind: "adjustment",
           category: n.category ?? null,
           createdAt: n.createdAt,
-          grossAmount: amt,
+          grossAmount: ADJUSTMENT_GROSS[n.id] ?? amt,
           netAmount: amt, // Shopify takes no fee on an adjustment
           shopifyFee: 0,
           currency: n.amount?.currencyCode ?? "USD",
@@ -157,8 +172,8 @@ export function isPartnerApiConfigured(): boolean {
 
 export type MonthlyRevenue = {
   month: string; // "2026-09"
-  count: number; // sales only — adjustments aren't payments
-  adjustments: number; // sum of adjustment amounts, already included in gross/net
+  count: number; // positive sales only — not refunds or adjustments
+  adjustments: number; // net amount Shopify paid, already included in gross/net
   gross: number;
   net: number;
   currency: string;
@@ -169,8 +184,8 @@ export function groupByMonth(txs: AppTransaction[]): MonthlyRevenue[] {
   for (const t of txs) {
     const month = t.createdAt.slice(0, 7); // YYYY-MM, ISO dates sort as strings
     const existing = map.get(month) ?? { month, count: 0, adjustments: 0, gross: 0, net: 0, currency: t.currency };
-    if (t.kind === "sale") existing.count += 1;
-    else existing.adjustments += t.grossAmount;
+    if (isPayment(t)) existing.count += 1;
+    if (t.kind === "adjustment") existing.adjustments += t.netAmount;
     existing.gross += t.grossAmount;
     existing.net += t.netAmount;
     map.set(month, existing);

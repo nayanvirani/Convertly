@@ -32,6 +32,7 @@ import {
 import {
   getAppTransactions,
   groupByMonth,
+  isPayment,
   isPartnerApiConfigured,
 } from "./app/partner.server";
 
@@ -320,7 +321,7 @@ async function renderDashboardBody(adminPath: string, resultBanner: string): Pro
   // for 3 months and cancelled last week, for instance).
   const partnerConfigured = isPartnerApiConfigured();
   const transactions = partnerConfigured ? await getAppTransactions() : [];
-  const totalPayments = transactions.filter((t) => t.kind === "sale").length;
+  const totalPayments = transactions.filter(isPayment).length;
 
   const rows = shops
     .map(
@@ -452,8 +453,8 @@ async function renderRevenueBody(adminPath: string, selectedMonth: string | null
 
   const transactions = await getAppTransactions();
   const months = groupByMonth(transactions);
-  const totalCount = transactions.filter((t) => t.kind === "sale").length;
-  const totalAdjustments = transactions.filter((t) => t.kind === "adjustment").reduce((s, t) => s + t.grossAmount, 0);
+  const totalCount = transactions.filter(isPayment).length;
+  const totalAdjustments = transactions.filter((t) => t.kind === "adjustment").reduce((s, t) => s + t.netAmount, 0);
   const totalGross = transactions.reduce((s, t) => s + t.grossAmount, 0);
   const totalNet = transactions.reduce((s, t) => s + t.netAmount, 0);
   const currency = transactions[0]?.currency ?? "USD";
@@ -524,7 +525,7 @@ async function renderRevenueBody(adminPath: string, selectedMonth: string | null
 
     ${selectedMonth ? `
     <div class="card">
-      <div class="card-header"><span class="card-title">${esc(monthLabel(selectedMonth))} — ${detail.filter((t) => t.kind === "sale").length} payment(s)${detail.some((t) => t.kind === "adjustment") ? ` + ${detail.filter((t) => t.kind === "adjustment").length} adjustment(s)` : ""}</span></div>
+      <div class="card-header"><span class="card-title">${esc(monthLabel(selectedMonth))} — ${detail.filter(isPayment).length} payment(s)${detail.some((t) => t.kind === "sale" && t.grossAmount < 0) ? ` + ${detail.filter((t) => t.kind === "sale" && t.grossAmount < 0).length} refund(s)` : ""}${detail.some((t) => t.kind === "adjustment") ? ` + ${detail.filter((t) => t.kind === "adjustment").length} adjustment(s)` : ""}</span></div>
       <div style="overflow-x:auto;">
         <table>
           <thead><tr><th>Date</th><th>Store</th><th>Shop Domain</th><th>Billing</th><th>Gross</th><th>Net</th><th>Nayan's Share (15%)</th></tr></thead>
