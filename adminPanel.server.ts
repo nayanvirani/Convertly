@@ -20,7 +20,7 @@ import {
   type EnrichedShop,
   type MigrationResult,
 } from "./app/admin.server";
-import { pool } from "./app/db.server";
+import { pool, getSharePayouts, markSharePaid, unmarkSharePaid, type SharePayout } from "./app/db.server";
 import {
   listAdminUsers,
   upsertAdminUser,
@@ -463,6 +463,10 @@ async function renderRevenueBody(adminPath: string, selectedMonth: string | null
     .concat(months.map((m) => `<option value="${esc(m.month)}" ${m.month === selectedMonth ? "selected" : ""}>${esc(monthLabel(m.month))}</option>`))
     .join("");
 
+  const payouts = await getSharePayouts();
+  const shareOf = (gross: number) => Math.round(gross * NAYAN_SHARE_PCT * 100) / 100;
+  const unpaidTotal = months.reduce((s, m) => s + (payouts.has(m.month) ? 0 : shareOf(m.gross)), 0);
+
   const monthRows = months
     .map(
       (m) => `<tr>
@@ -472,6 +476,7 @@ async function renderRevenueBody(adminPath: string, selectedMonth: string | null
       <td>${money(m.gross, m.currency)}</td>
       <td>${money(m.net, m.currency)}</td>
       <td>${money(m.gross * NAYAN_SHARE_PCT, m.currency)}</td>
+      <td>${paidCell(adminPath, m.month, shareOf(m.gross), m.currency, payouts.get(m.month), selectedMonth)}</td>
     </tr>`
     )
     .join("");
@@ -501,7 +506,7 @@ async function renderRevenueBody(adminPath: string, selectedMonth: string | null
       <div class="stat-card"><div class="stat-label">Total Payments (all-time)</div><div class="stat-value" style="color:#0E7490;">${totalCount}</div></div>
       <div class="stat-card"><div class="stat-label">Gross Revenue (all-time)</div><div class="stat-value text" style="color:#15803D;">${money(totalGross, currency)}</div></div>
       <div class="stat-card"><div class="stat-label">Net Revenue (all-time)</div><div class="stat-value text" style="color:#15803D;">${money(totalNet, currency)}</div><div class="stat-hint">after Shopify's fee${totalAdjustments ? ` · incl. ${money(totalAdjustments, currency)} adjustments` : ""}</div></div>
-      <div class="stat-card"><div class="stat-label">Nayan's Share (15%, all-time)</div><div class="stat-value text" style="color:#7C3AED;">${money(totalGross * NAYAN_SHARE_PCT, currency)}</div><div class="stat-hint">15% of gross revenue, incl. adjustments</div></div>
+      <div class="stat-card"><div class="stat-label">Nayan's Share (15%, all-time)</div><div class="stat-value text" style="color:#7C3AED;">${money(totalGross * NAYAN_SHARE_PCT, currency)}</div><div class="stat-hint">15% of gross revenue, incl. adjustments${unpaidTotal > 0.005 ? ` · <strong style="color:#B45309;">${money(unpaidTotal, currency)} unpaid</strong>` : ` · all paid`}</div></div>
     </div>
 
     <div class="card">
@@ -517,7 +522,7 @@ async function renderRevenueBody(adminPath: string, selectedMonth: string | null
         ? `<div class="empty">No payments recorded yet.</div>`
         : `<div style="overflow-x:auto;">
         <table>
-          <thead><tr><th>Month</th><th>Payments</th><th>Adjustments</th><th>Gross</th><th>Net</th><th>Nayan's Share (15%)</th></tr></thead>
+          <thead><tr><th>Month</th><th>Payments</th><th>Adjustments</th><th>Gross</th><th>Net</th><th>Nayan's Share (15%)</th><th>Paid</th></tr></thead>
           <tbody>${monthRows}</tbody>
         </table>
       </div>`}
@@ -536,6 +541,44 @@ async function renderRevenueBody(adminPath: string, selectedMonth: string | null
 
     <p style="font-size:11px; color:#AAA49C; margin-top:16px; text-align:center;">Sourced from Shopify's Partner API — real transaction records, cached for up to 5 minutes.</p>
   `;
+}
+
+// "Paid" column: a Mark-paid button, or when paid the date + an Undo. The
+// share is recorded at the moment of marking; if it later changes (a late
+// refund or adjustment lands in that month) the difference is flagged.
+function paidCell(adminPath: string, month: string, share: number, currency: string, payout: SharePayout | undefined, selectedMonth: string | null): string {
+  const back = `<input type="hidden" name="back" value="${esc(selectedMonth ?? "")}" /><input type="hidden" name="month" value="${esc(month)}" />`;
+  if (!payout) {
+    return `<form class="inline" method="post" action="${esc(adminPath)}/revenue" onsubmit="return confirm('Mark ${esc(monthLabel(month))} as paid to Nayan (${esc(money(share, currency))})?');">
+      ${back}<input type="hidden" name="intent" value="mark-paid" />
+      <button class="btn blue" type="submit" style="padding:5px 12px; font-size:12px;">Mark paid</button>
+    </form>`;
+  }
+  const diff = Math.round((share - payout.amount) * 100) / 100;
+  const paidOn = new Date(payout.paidAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+  return `<span class="badge-pill badge-green" title="Marked by ${esc(payout.paidBy ?? "unknown")}">✓ Paid ${esc(money(payout.amount, currency))}</span>
+    <span style="color:#7B7367; font-size:11px; white-space:nowrap;">${esc(paidOn)}</span>
+    ${Math.abs(diff) >= 0.01 ? `<div style="color:#B45309; font-size:11px; margin-top:3px;">Share is now ${esc(money(share, currency))} (${diff > 0 ? "+" : ""}${esc(money(diff, currency))} since paid)</div>` : ""}
+    <form class="inline" method="post" action="${esc(adminPath)}/revenue" onsubmit="return confirm('Mark ${esc(monthLabel(month))} as NOT paid?');">
+      ${back}<input type="hidden" name="intent" value="unmark-paid" />
+      <button type="submit" style="background:none; border:none; color:#7B7367; font-size:11px; text-decoration:underline; cursor:pointer; padding:0 4px;">Undo</button>
+    </form>`;
+}
+
+export async function handleRevenueAction(req: Request, res: Response, adminPath: string, me: string | null) {
+  const intent = String(req.body?.intent ?? "");
+  const month = String(req.body?.month ?? "");
+  const back = String(req.body?.back ?? "");
+  if (/^\d{4}-\d{2}$/.test(month)) {
+    if (intent === "mark-paid") {
+      // Recompute the share server-side rather than trusting a form value.
+      const m = groupByMonth(await getAppTransactions()).find((x) => x.month === month);
+      if (m) await markSharePaid(month, Math.round(m.gross * NAYAN_SHARE_PCT * 100) / 100, me);
+    } else if (intent === "unmark-paid") {
+      await unmarkSharePaid(month);
+    }
+  }
+  res.redirect(303, `${adminPath}/revenue${/^\d{4}-\d{2}$/.test(back) ? `?month=${back}` : ""}`);
 }
 
 export async function renderRevenue(req: Request, res: Response, adminPath: string) {

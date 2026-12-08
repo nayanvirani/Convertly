@@ -8,6 +8,7 @@ import {
   renderExport,
   renderDebug,
   renderRevenue,
+  handleRevenueAction,
   renderUsers,
   handleUsersAction,
   renderLogin,
@@ -76,6 +77,9 @@ function registerAdminRoutes(basePath: string) {
   adminRouter.get("/export", renderExport);
   adminRouter.get("/debug", renderDebug);
   adminRouter.get("/revenue", (req, res) => renderRevenue(req, res, basePath));
+  adminRouter.post("/revenue", (req, res) =>
+    handleRevenueAction(req, res, basePath, (req as any).adminUsername ?? null)
+  );
   adminRouter.get("/users", (req, res) =>
     renderUsers(req, res, basePath, (req as any).adminUsername ?? null)
   );

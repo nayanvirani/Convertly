@@ -77,6 +77,17 @@ export function ready(): Promise<void> {
           PRIMARY KEY (shop, widget)
         )
       `);
+      // Months whose 15% share has been paid to Nayan (Revenue page's Paid
+      // column). amount = the share at the moment it was marked, so the page
+      // can flag a month whose share changed afterwards (late refund etc.).
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS share_payouts (
+          month       TEXT PRIMARY KEY,
+          amount      NUMERIC(12,2) NOT NULL,
+          paid_by     TEXT,
+          paid_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+      `);
     })();
   }
   return _ready;
@@ -373,4 +384,33 @@ export async function deleteWidgetSettings(shop: string): Promise<void> {
   } catch (err) {
     console.error("[db] deleteWidgetSettings error:", err);
   }
+}
+
+// ─── Nayan's share payouts (admin Revenue page) ─────────────────────────────
+
+export type SharePayout = { month: string; amount: number; paidBy: string | null; paidAt: string };
+
+export async function getSharePayouts(): Promise<Map<string, SharePayout>> {
+  await ready();
+  const { rows } = await pool().query(`SELECT month, amount, paid_by, paid_at FROM share_payouts`);
+  return new Map(
+    rows.map((r: any) => [
+      r.month,
+      { month: r.month, amount: Number(r.amount), paidBy: r.paid_by, paidAt: new Date(r.paid_at).toISOString() },
+    ])
+  );
+}
+
+export async function markSharePaid(month: string, amount: number, paidBy: string | null): Promise<void> {
+  await ready();
+  await pool().query(
+    `INSERT INTO share_payouts (month, amount, paid_by, paid_at) VALUES ($1, $2, $3, now())
+     ON CONFLICT (month) DO UPDATE SET amount = EXCLUDED.amount, paid_by = EXCLUDED.paid_by, paid_at = now()`,
+    [month, amount, paidBy]
+  );
+}
+
+export async function unmarkSharePaid(month: string): Promise<void> {
+  await ready();
+  await pool().query(`DELETE FROM share_payouts WHERE month = $1`, [month]);
 }
